@@ -1,13 +1,20 @@
 """Общие вещи для всех модулей: контекст сообщения и регистрация команд."""
 import html
+import re
 import time
 
 COMMANDS = {}
 ANONYMOUS_ADMIN = 1087968824
 
 
-def command(*names):
+RANKS = ["участник", "мл. модератор", "модератор", "ст. модератор", "админ", "создатель"]
+MENTION = re.compile(r"(?<!\S)(@\w{3,32}|id\d{5,})(?!\S)")
+
+
+def command(*names, rank=0, target=False):
+    """rank — минимальный ранг по умолчанию, target — команда применяется к человеку."""
     def wrap(func):
+        func.key, func.rank, func.target = names[0], rank, target
         for name in names:
             COMMANDS[name] = func
         return func
@@ -30,6 +37,7 @@ class Ctx:
         if reply and "forum_topic_created" in reply:
             reply = None
         self.target = reply["from"] if reply and "from" in reply else None
+        self.members = {}
 
     @property
     def me(self):
@@ -43,6 +51,9 @@ class Ctx:
                             link_preview_options={"is_disabled": True}, **extra)
 
     def ensure(self, user):
+        if user.get("username"):  # ник мог перейти к другому человеку
+            self.db.run("UPDATE users SET username=NULL WHERE chat_id=? AND lower(username)=? AND user_id<>?",
+                        (self.chat, user["username"].lower(), user["id"]))
         self.db.run(
             "INSERT INTO users(chat_id,user_id,name,username) VALUES(?,?,?,?) "
             "ON CONFLICT(chat_id,user_id) DO UPDATE SET name=excluded.name, username=excluded.username",
@@ -65,20 +76,59 @@ class Ctx:
                           (self.chat, user_id))
         return link(user_id, row[0] if row else "кто-то")
 
-    def is_admin(self, user_id=None):
+    def member(self, user_id):
+        if user_id not in self.members:
+            self.members[user_id] = self.tg.call("getChatMember", chat_id=self.chat, user_id=user_id)
+        return self.members[user_id]
+
+    def stored_rank(self, user_id):
+        row = self.db.one("SELECT level FROM ranks WHERE chat_id=? AND user_id=?", (self.chat, user_id))
+        return row[0] if row else 0
+
+    def rank(self, user_id=None):
         user_id = user_id or self.uid
         sender = self.msg.get("sender_chat")
         if user_id == ANONYMOUS_ADMIN and sender and sender["id"] == self.chat:
-            return True
-        member = self.tg.call("getChatMember", chat_id=self.chat, user_id=user_id)
-        return member["status"] in ("creator", "administrator")
+            return 4
+        member = self.member(user_id)
+        if member["status"] == "creator":
+            return 5
+        level = self.stored_rank(user_id)
+        if member["status"] == "administrator" and member.get("can_restrict_members"):
+            level = max(level, 4)
+        return level
 
-    def can(self, right):
-        sender = self.msg.get("sender_chat")
-        if self.uid == ANONYMOUS_ADMIN and sender and sender["id"] == self.chat:
+    def required(self, func):
+        row = self.db.one("SELECT level FROM access WHERE chat_id=? AND cmd=?", (self.chat, func.key))
+        return row[0] if row and func.key != "доступ" else func.rank
+
+    def resolve(self):
+        """Цель из @ника, упоминания или id важнее ответа. False — указан неизвестный человек."""
+        text = self.msg.get("text", "").encode("utf-16-le")
+        for e in self.msg.get("entities", []):
+            if e["type"] == "text_mention":
+                raw = text[e["offset"] * 2:(e["offset"] + e["length"]) * 2].decode("utf-16-le")
+                self.target = e["user"]
+                self.args = self.args.replace(raw, "", 1).strip()
+                return True
+        found = MENTION.search(self.args)
+        if not found:
             return True
-        member = self.tg.call("getChatMember", chat_id=self.chat, user_id=self.uid)
-        return member["status"] == "creator" or bool(member.get(right))
+        token = found[1]
+        self.args = (self.args[:found.start()] + self.args[found.end():]).strip()
+        if token.startswith("@"):
+            row = self.db.one("SELECT user_id,name FROM users WHERE chat_id=? AND lower(username)=?",
+                              (self.chat, token[1:].lower()))
+        else:
+            row = (int(token[2:]), token)
+        if row:
+            user = self.member(row[0]).get("user") or {"id": row[0], "first_name": row[1],
+                                                      "username": token[1:]}
+            if not token.startswith("@") or user.get("username", "").lower() == token[1:].lower():
+                self.target = user
+                return True
+        self.say(f"Не знаю {html.escape(token)}. Пусть этот человек напишет что-нибудь в чат.")
+        return False
 
     def cooldown(self, field, seconds):
         """0, если можно (и отметить), иначе сколько секунд ждать."""

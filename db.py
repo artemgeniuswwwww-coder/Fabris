@@ -15,6 +15,14 @@ SCHEMA = [
         chat_id BIGINT, a BIGINT, b BIGINT, since BIGINT, PRIMARY KEY(chat_id, a))""",
     """CREATE TABLE IF NOT EXISTS notes(
         chat_id BIGINT, name TEXT, body TEXT, PRIMARY KEY(chat_id, name))""",
+    """CREATE TABLE IF NOT EXISTS ranks(
+        chat_id BIGINT, user_id BIGINT, level BIGINT, PRIMARY KEY(chat_id, user_id))""",
+    """CREATE TABLE IF NOT EXISTS access(
+        chat_id BIGINT, cmd TEXT, level BIGINT, PRIMARY KEY(chat_id, cmd))""",
+    """CREATE TABLE IF NOT EXISTS triggers(
+        chat_id BIGINT, phrase TEXT, action TEXT, seconds BIGINT, PRIMARY KEY(chat_id, phrase))""",
+    """CREATE TABLE IF NOT EXISTS custom_rp(
+        chat_id BIGINT, name TEXT, emoji TEXT, verb TEXT, PRIMARY KEY(chat_id, name))""",
 ]
 
 

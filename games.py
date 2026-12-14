@@ -1,6 +1,7 @@
 import html
 import random
 
+import moderation
 from core import command
 
 BALL = ["Да", "Нет", "Определённо", "Вряд ли", "Спроси позже", "Без сомнений", "Даже не думай", "Скорее да"]
@@ -44,7 +45,7 @@ def balance(ctx):
     ctx.say(f"💰 {ctx.me}: {ctx.get('coins')}")
 
 
-@command("передать")
+@command("передать", target=True)
 def transfer(ctx):
     if not ctx.target or ctx.target["id"] == ctx.uid or ctx.target.get("is_bot"):
         return ctx.say("Ответь на сообщение получателя: передать 50")
@@ -68,7 +69,7 @@ def casino(ctx):
 duels = {}
 
 
-@command("дуэль")
+@command("дуэль", target=True)
 def duel(ctx):
     t = ctx.target
     if not t or t["id"] == ctx.uid or t.get("is_bot"):
@@ -176,3 +177,189 @@ def chance(ctx):
 @command("анекдот")
 def joke(ctx):
     ctx.say(random.choice(JOKES))
+
+
+@command("рулетка", "русская рулетка")
+def roulette(ctx):
+    if random.randrange(6):
+        return ctx.say(f"🔫 {ctx.me}: щёлк… повезло!")
+    if ctx.member(ctx.uid)["status"] in ("creator", "administrator"):
+        return ctx.say(f"💥 {ctx.me}: выстрел! Но админа мут не берёт.")
+    moderation.restrict(ctx, ctx.uid, 60)
+    ctx.say(f"💥 {ctx.me}: выстрел! Мут на минуту.")
+
+
+@command("ставка")
+def color_bet(ctx):
+    parts = ctx.args.lower().replace("ё", "е").split()
+    if len(parts) != 2 or parts[1] not in ("красное", "черное", "зеро"):
+        return ctx.say("Пиши: ставка 20 красное / черное / зеро")
+    bet = bet_of(ctx, parts[0])
+    if bet:
+        number = random.randrange(37)
+        color = "зеро" if not number else "красное" if number % 2 else "черное"
+        gain = bet * (35 if color == "зеро" else 1) if color == parts[1] else -bet
+        ctx.add("coins", gain)
+        ctx.say(f"🎡 {number}, {color}. {'+' if gain > 0 else ''}{gain}. Баланс: {ctx.get('coins')}")
+
+
+@command("кости")
+def bones(ctx):
+    bet = bet_of(ctx, ctx.args)
+    if bet:
+        mine, yours = (random.randint(1, 6) + random.randint(1, 6) for _ in range(2))
+        gain = bet if yours > mine else -bet if yours < mine else 0
+        ctx.add("coins", gain)
+        ctx.say(f"🎲 Ты: {yours}, я: {mine}. Итог: {gain}. Баланс: {ctx.get('coins')}")
+
+
+hands = {}
+
+
+def score(cards):
+    total = sum(cards)
+    aces = cards.count(11)
+    while total > 21 and aces:
+        total, aces = total - 10, aces - 1
+    return total
+
+
+def card():
+    return random.choice([2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 10, 10, 11])
+
+
+@command("блэкджек", "21")
+def blackjack(ctx):
+    key = (ctx.chat, ctx.uid)
+    if key in hands:
+        return ctx.say("Игра уже идёт: «еще» или «хватит».")
+    bet = bet_of(ctx, ctx.args)
+    if bet:
+        ctx.add("coins", -bet)
+        hands[key] = (bet, [card(), card()])
+        ctx.say(f"🃏 {ctx.me}: {score(hands[key][1])}. «еще» или «хватит»?")
+
+
+@command("еще")
+def hit(ctx):
+    key = (ctx.chat, ctx.uid)
+    if key not in hands:
+        return
+    cards = hands[key][1]
+    cards.append(card())
+    if score(cards) > 21:
+        del hands[key]
+        return ctx.say(f"🃏 {score(cards)}, перебор. Ставка проиграна.")
+    ctx.say(f"🃏 {score(cards)}. «еще» или «хватит»?")
+
+
+@command("хватит")
+def stand(ctx):
+    item = hands.pop((ctx.chat, ctx.uid), None)
+    if not item:
+        return
+    bet, cards = item
+    dealer = [card(), card()]
+    while score(dealer) < 17:
+        dealer.append(card())
+    you, me = score(cards), score(dealer)
+    back = bet * 2 if me > 21 or you > me else bet if you == me else 0
+    ctx.add("coins", back)
+    result = "Победа" if back > bet else "Ничья" if back else "Проигрыш"
+    ctx.say(f"🃏 Ты: {you}, дилер: {me}. {result}. Баланс: {ctx.get('coins')}")
+
+
+@command("рыбалка")
+def fishing(ctx):
+    left = ctx.cooldown("last_farm", 3600)
+    if left:
+        return ctx.say(f"Рыба вернётся через {wait_text(left)} (кулдаун общий с фермой).")
+    fish, price = random.choice([("старый ботинок", 0), ("карась", 8), ("окунь", 12),
+                                 ("щука", 25), ("сом", 40), ("золотая рыбка", 100)])
+    ctx.add("coins", price)
+    ctx.say(f"🎣 Улов: {fish}, +{price}. Баланс: {ctx.get('coins')}")
+
+
+WORDS = ["телефон", "котенок", "ракета", "библиотека", "апельсин", "компьютер", "велосипед",
+         "шоколад", "радуга", "пингвин", "чемодан", "маяк", "кактус", "самовар"]
+QUIZ = [("Сколько планет в Солнечной системе?", "8"), ("Столица Японии?", "токио"),
+        ("Самый большой океан?", "тихий"), ("Сколько ног у паука?", "8"),
+        ("Химический символ золота?", "au"), ("Столица Австралии?", "канберра"),
+        ("Сколько секунд в часе?", "3600"), ("Какой газ растения поглощают при фотосинтезе?", "углекислый")]
+tasks, hangman, codes = {}, {}, {}
+
+
+def ask(ctx, question, answer):
+    tasks[ctx.chat] = answer
+    ctx.say(f"{question}\nОтвечай: ответ …  (приз 20 монет)")
+
+
+@command("викторина")
+def quiz(ctx):
+    ask(ctx, "❓ " + (item := random.choice(QUIZ))[0], item[1])
+
+
+@command("анаграмма")
+def anagram(ctx):
+    word = random.choice(WORDS)
+    ask(ctx, "🔤 Собери слово: " + "".join(random.sample(word, len(word))).upper(), word)
+
+
+@command("пример")
+def math_task(ctx):
+    a, b, c = random.randint(2, 12), random.randint(2, 12), random.randint(1, 50)
+    ask(ctx, f"🧮 {a} × {b} + {c} = ?", str(a * b + c))
+
+
+@command("ответ")
+def reply_task(ctx):
+    if ctx.args.lower().replace("ё", "е") == tasks.get(ctx.chat):
+        del tasks[ctx.chat]
+        ctx.add("coins", 20)
+        ctx.say(f"✅ {ctx.me}, верно! +20 монет.")
+
+
+@command("виселица")
+def hangman_start(ctx):
+    hangman[ctx.chat] = [random.choice(WORDS), set(), 6]
+    ctx.say(f"🪢 {'_ ' * len(hangman[ctx.chat][0])}\nПиши: буква а")
+
+
+@command("буква")
+def letter(ctx):
+    game, ch = hangman.get(ctx.chat), ctx.args.lower().replace("ё", "е")
+    if not game or len(ch) != 1 or ch in game[1]:
+        return
+    word, used, _ = game
+    used.add(ch)
+    if ch not in word:
+        game[2] -= 1
+    view = " ".join(c if c in used else "_" for c in word)
+    if set(word) <= used:
+        del hangman[ctx.chat]
+        ctx.add("coins", 30)
+        return ctx.say(f"🎉 {word}! {ctx.me} получает 30 монет.")
+    if not game[2]:
+        del hangman[ctx.chat]
+        return ctx.say(f"💀 Не угадали. Слово: {word}")
+    ctx.say(f"🪢 {view}\nОшибок осталось: {game[2]}")
+
+
+@command("быки")
+def bulls_start(ctx):
+    codes[ctx.chat] = "".join(random.sample("0123456789", 4))
+    ctx.say("🐂 Загадал 4 разные цифры. Пиши: код 1234. Приз 50 монет.")
+
+
+@command("код")
+def bulls(ctx):
+    secret, guess_ = codes.get(ctx.chat), ctx.args
+    if not secret or len(guess_) != 4 or not guess_.isdigit():
+        return
+    if guess_ == secret:
+        del codes[ctx.chat]
+        ctx.add("coins", 50)
+        return ctx.say(f"🎯 {ctx.me} взломал код! +50 монет.")
+    bull = sum(x == y for x, y in zip(guess_, secret))
+    cow = len(set(guess_) & set(secret)) - bull
+    ctx.say(f"🐂 {bull}  🐄 {max(cow, 0)}")

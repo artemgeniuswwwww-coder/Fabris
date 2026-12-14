@@ -17,18 +17,6 @@ def duration(text):
     return int(m[1]) * UNITS[m[2]] if m else 0
 
 
-def check(ctx, right="can_restrict_members", protect=True):
-    if not ctx.can(right):
-        ctx.say("Нужны права администратора.")
-    elif not ctx.target:
-        ctx.say("Ответь этой командой на сообщение нужного человека.")
-    elif protect and ctx.is_admin(ctx.target["id"]):
-        ctx.say("Администраторов не трогаю.")
-    else:
-        ctx.ensure(ctx.target)
-        return link(ctx.target["id"], ctx.target.get("first_name"))
-
-
 def restrict(ctx, user_id, seconds):
     params = {"chat_id": ctx.chat, "user_id": user_id, "permissions": MUTED,
               "use_independent_chat_permissions": True}
@@ -38,115 +26,146 @@ def restrict(ctx, user_id, seconds):
     ctx.tg.call("restrictChatMember", **params)
 
 
-@command("мут", "mute")
-def mute(ctx):
-    who = check(ctx)
-    if who:
-        seconds = duration(ctx.args) if ctx.args else 3600
-        if not seconds:
-            return ctx.say("Срок пиши так: мут 10м, мут 2ч, мут 1д.")
-        restrict(ctx, ctx.target["id"], seconds)
-        ctx.say(f"🔇 {who} в муте ({ctx.args or '1ч'}).")
-
-
-@command("размут", "unmute")
-def unmute(ctx):
-    who = check(ctx, protect=False)
-    if who:
-        permissions = ctx.tg.call("getChat", chat_id=ctx.chat)["permissions"]
-        ctx.tg.call("restrictChatMember", chat_id=ctx.chat, user_id=ctx.target["id"],
-                    permissions=permissions, use_independent_chat_permissions=True)
-        ctx.say(f"🔊 {who} снова может писать.")
-
-
-@command("бан", "ban")
-def ban(ctx):
-    who = check(ctx)
-    if who:
-        ctx.tg.call("banChatMember", chat_id=ctx.chat, user_id=ctx.target["id"])
-        ctx.say(f"⛔ {who} забанен.")
-
-
-@command("разбан", "unban")
-def unban(ctx):
-    who = check(ctx, protect=False)
-    if who:
-        ctx.tg.call("unbanChatMember", chat_id=ctx.chat, user_id=ctx.target["id"],
-                    only_if_banned=True)
-        ctx.say(f"✅ {who} разбанен.")
-
-
-@command("кик", "kick")
-def kick(ctx):
-    who = check(ctx)
-    if who:
-        ctx.tg.call("banChatMember", chat_id=ctx.chat, user_id=ctx.target["id"])
-        ctx.tg.call("unbanChatMember", chat_id=ctx.chat, user_id=ctx.target["id"])
-        ctx.say(f"👢 {who} кикнут.")
-
-
-@command("варн", "warn")
-def warn(ctx):
-    who = check(ctx)
-    if who:
-        uid = ctx.target["id"]
+def punish(ctx, user, action, seconds=3600):
+    """Наказывает и возвращает текст для чата. Права проверяет вызывающий."""
+    uid = user["id"]
+    ctx.ensure(user)
+    who = link(uid, user.get("first_name"))
+    if action == "мут":
+        restrict(ctx, uid, seconds)
+        return f"🔇 {who} в муте на {human(seconds)}."
+    if action == "варн":
         count = ctx.get("warns", uid) + 1
-        if count >= WARN_LIMIT:
-            ctx.tg.call("banChatMember", chat_id=ctx.chat, user_id=uid)
-            ctx.put("warns", 0, uid)
-            ctx.say(f"⛔ {who}: {WARN_LIMIT} предупреждения, бан.")
-        else:
+        if count < WARN_LIMIT:
             ctx.put("warns", count, uid)
-            ctx.say(f"⚠️ {who}: предупреждение {count}/{WARN_LIMIT}.")
+            return f"⚠️ {who}: предупреждение {count}/{WARN_LIMIT}."
+        result = punish(ctx, user, "бан")
+        ctx.put("warns", 0, uid)
+        return f"{result} Набрано {WARN_LIMIT} предупреждения."
+    ctx.tg.call("banChatMember", chat_id=ctx.chat, user_id=uid)
+    ctx.db.run("DELETE FROM ranks WHERE chat_id=? AND user_id=?", (ctx.chat, uid))
+    if action == "кик":
+        ctx.tg.call("unbanChatMember", chat_id=ctx.chat, user_id=uid)
+        return f"👢 {who} кикнут."
+    return f"⛔ {who} забанен."
 
 
-@command("снятьварн", "unwarn")
+def human(seconds):
+    if not seconds:
+        return "навсегда"
+    for size, unit in ((86400, "д"), (3600, "ч"), (60, "мин")):
+        if seconds >= size and seconds % size == 0:
+            return f"{seconds // size} {unit}"
+    return f"{seconds} сек"
+
+
+def victim(ctx, protect=True):
+    if not ctx.target:
+        ctx.say("Кого? Ответь на сообщение или добавь @ник: мут 10м @ник")
+    elif protect and ctx.member(ctx.target["id"])["status"] in ("creator", "administrator"):
+        ctx.say("Это админ Telegram, его я наказать не могу.")
+    elif protect and (ctx.target["id"] == ctx.uid or ctx.rank(ctx.target["id"]) >= ctx.rank()):
+        ctx.say("Наказывать можно только тех, чей ранг ниже твоего.")
+    else:
+        ctx.ensure(ctx.target)
+        return ctx.target
+
+
+@command("мут", "mute", rank=1, target=True)
+def mute(ctx):
+    user = victim(ctx)
+    if user:
+        seconds = duration(ctx.args)
+        if not seconds and ctx.args[:1].isdigit():
+            return ctx.say("Срок пиши так: мут 10м, мут 2ч, мут 1д.")
+        ctx.say(punish(ctx, user, "мут", seconds or 3600))
+
+
+@command("размут", "unmute", rank=1, target=True)
+def unmute(ctx):
+    user = victim(ctx, protect=False)
+    if user:
+        permissions = ctx.tg.call("getChat", chat_id=ctx.chat)["permissions"]
+        ctx.tg.call("restrictChatMember", chat_id=ctx.chat, user_id=user["id"],
+                    permissions=permissions, use_independent_chat_permissions=True)
+        ctx.say(f"🔊 {link(user['id'], user.get('first_name'))} снова может писать.")
+
+
+@command("бан", "ban", rank=3, target=True)
+def ban(ctx):
+    user = victim(ctx)
+    if user:
+        ctx.say(punish(ctx, user, "бан"))
+
+
+@command("разбан", "unban", rank=3, target=True)
+def unban(ctx):
+    user = victim(ctx, protect=False)
+    if user:
+        ctx.tg.call("unbanChatMember", chat_id=ctx.chat, user_id=user["id"], only_if_banned=True)
+        ctx.say(f"✅ {link(user['id'], user.get('first_name'))} разбанен.")
+
+
+@command("кик", "kick", rank=2, target=True)
+def kick(ctx):
+    user = victim(ctx)
+    if user:
+        ctx.say(punish(ctx, user, "кик"))
+
+
+@command("варн", "warn", rank=1, target=True)
+def warn(ctx):
+    user = victim(ctx)
+    if user:
+        ctx.say(punish(ctx, user, "варн"))
+
+
+@command("снятьварн", "unwarn", rank=1, target=True)
 def unwarn(ctx):
-    who = check(ctx, protect=False)
-    if who:
-        ctx.put("warns", max(ctx.get("warns", ctx.target["id"]) - 1, 0), ctx.target["id"])
-        ctx.say(f"Снял предупреждение с {who}.")
+    user = victim(ctx, protect=False)
+    if user:
+        uid = user["id"]
+        ctx.put("warns", max(ctx.get("warns", uid) - 1, 0), uid)
+        ctx.say(f"Снял предупреждение с {link(uid, user.get('first_name'))}.")
 
 
-@command("удалить", "del")
+@command("удалить", "del", rank=1)
 def delete(ctx):
-    if ctx.can("can_delete_messages") and ctx.msg.get("reply_to_message"):
+    if ctx.msg.get("reply_to_message"):
         for mid in (ctx.msg["reply_to_message"]["message_id"], ctx.msg["message_id"]):
             ctx.tg.call("deleteMessage", chat_id=ctx.chat, message_id=mid)
 
 
-@command("закреп", "pin")
+@command("закреп", "pin", rank=2)
 def pin(ctx):
-    if ctx.can("can_pin_messages") and ctx.msg.get("reply_to_message"):
+    if ctx.msg.get("reply_to_message"):
         ctx.tg.call("pinChatMessage", chat_id=ctx.chat,
                     message_id=ctx.msg["reply_to_message"]["message_id"])
 
 
 def setting(ctx, column, value):
-    if not ctx.can("can_change_info"):
-        return ctx.say("Нужны права на изменение настроек чата.")
     ctx.db.run(f"INSERT INTO settings(chat_id,{column}) VALUES(?,?) "
                f"ON CONFLICT(chat_id) DO UPDATE SET {column}=excluded.{column}",
                (ctx.chat, value))
     ctx.say("Сохранил.")
 
 
-@command("+приветствие")
+@command("+приветствие", rank=4)
 def set_welcome(ctx):
     setting(ctx, "welcome", ctx.args)
 
 
-@command("+правила")
+@command("+правила", rank=4)
 def set_rules(ctx):
     setting(ctx, "rules", ctx.args)
 
 
-@command("антиспам")
+@command("антиспам", rank=4)
 def antispam(ctx):
     setting(ctx, "antispam", int(ctx.args.lower() != "выкл"))
 
 
-@command("антиссылки")
+@command("антиссылки", rank=4)
 def antilink(ctx):
     setting(ctx, "antilink", int(ctx.args.lower() != "выкл"))
 
