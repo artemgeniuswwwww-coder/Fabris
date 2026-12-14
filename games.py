@@ -181,12 +181,18 @@ def joke(ctx):
 
 @command("рулетка", "русская рулетка")
 def roulette(ctx):
-    if random.randrange(6):
-        return ctx.say(f"🔫 {ctx.me}: щёлк… повезло!")
+    row = ctx.db.one("SELECT shots FROM roulette_state WHERE chat_id=? AND user_id=?", (ctx.chat, ctx.uid))
+    shots = row[0] if row else 0
+    # Первый выстрел всегда холостой; далее шанс выстрела 1 к 6.
+    fired = shots > 0 and random.randrange(6) == 0
+    ctx.db.run("INSERT INTO roulette_state(chat_id,user_id,shots) VALUES(?,?,1) "
+               "ON CONFLICT(chat_id,user_id) DO UPDATE SET shots=shots+1", (ctx.chat, ctx.uid))
+    if not fired:
+        return ctx.say(f"🔫 {ctx.me}: Щёлк… повезло!")
     if ctx.member(ctx.uid)["status"] in ("creator", "administrator"):
-        return ctx.say(f"💥 {ctx.me}: выстрел! Но админа мут не берёт.")
+        return ctx.say(f"💥 {ctx.me}: Выстрел! Но админа мут не берёт.")
     moderation.restrict(ctx, ctx.uid, 60)
-    ctx.say(f"💥 {ctx.me}: выстрел! Мут на минуту.")
+    ctx.say(f"💥 {ctx.me}: Выстрел! Мут на минуту.")
 
 
 @command("ставка")

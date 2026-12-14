@@ -2,6 +2,7 @@
 import html
 import re
 import time
+from datetime import datetime, timezone
 
 COMMANDS = {}
 ANONYMOUS_ADMIN = 1087968824
@@ -54,10 +55,12 @@ class Ctx:
         if user.get("username"):  # ник мог перейти к другому человеку
             self.db.run("UPDATE users SET username=NULL WHERE chat_id=? AND lower(username)=? AND user_id<>?",
                         (self.chat, user["username"].lower(), user["id"]))
+        now = int(time.time())
         self.db.run(
-            "INSERT INTO users(chat_id,user_id,name,username) VALUES(?,?,?,?) "
-            "ON CONFLICT(chat_id,user_id) DO UPDATE SET name=excluded.name, username=excluded.username",
-            (self.chat, user["id"], user.get("first_name", ""), user.get("username")))
+            "INSERT INTO users(chat_id,user_id,name,username,first_seen,last_active) VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(chat_id,user_id) DO UPDATE SET name=excluded.name, username=excluded.username, "
+            "last_active=excluded.last_active",
+            (self.chat, user["id"], user.get("first_name", ""), user.get("username"), now, now))
 
     def get(self, field, user_id=None):
         return self.db.one(f"SELECT {field} FROM users WHERE chat_id=? AND user_id=?",

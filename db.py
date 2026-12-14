@@ -1,13 +1,15 @@
 """Хранилище: PostgreSQL, если задан DATABASE_URL, иначе локальный SQLite."""
 import os
 import sqlite3
+import time
 
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS users(
         chat_id BIGINT, user_id BIGINT, name TEXT, username TEXT,
         msgs BIGINT DEFAULT 0, rep BIGINT DEFAULT 0, coins BIGINT DEFAULT 100,
         warns BIGINT DEFAULT 0, last_bonus BIGINT DEFAULT 0, last_farm BIGINT DEFAULT 0,
-        last_rep BIGINT DEFAULT 0, PRIMARY KEY(chat_id, user_id))""",
+        last_rep BIGINT DEFAULT 0, first_seen BIGINT DEFAULT 0, last_active BIGINT DEFAULT 0,
+        description TEXT DEFAULT '', PRIMARY KEY(chat_id, user_id))""",
     """CREATE TABLE IF NOT EXISTS settings(
         chat_id BIGINT PRIMARY KEY, welcome TEXT, rules TEXT,
         antispam BIGINT DEFAULT 1, antilink BIGINT DEFAULT 0)""",
@@ -23,6 +25,21 @@ SCHEMA = [
         chat_id BIGINT, phrase TEXT, action TEXT, seconds BIGINT, PRIMARY KEY(chat_id, phrase))""",
     """CREATE TABLE IF NOT EXISTS custom_rp(
         chat_id BIGINT, name TEXT, emoji TEXT, verb TEXT, PRIMARY KEY(chat_id, name))""",
+    """CREATE TABLE IF NOT EXISTS activity_daily(
+        chat_id BIGINT, user_id BIGINT, day TEXT, messages BIGINT DEFAULT 0,
+        PRIMARY KEY(chat_id,user_id,day))""",
+    """CREATE TABLE IF NOT EXISTS roulette_state(
+        chat_id BIGINT, user_id BIGINT, shots BIGINT DEFAULT 0,
+        PRIMARY KEY(chat_id,user_id))""",
+    """CREATE TABLE IF NOT EXISTS profile_awards(
+        chat_id BIGINT, user_id BIGINT, title TEXT, created_at BIGINT,
+        PRIMARY KEY(chat_id,user_id,title))""",
+    """CREATE TABLE IF NOT EXISTS profile_circles(
+        chat_id BIGINT, user_id BIGINT, title TEXT,
+        PRIMARY KEY(chat_id,user_id,title))""",
+    """CREATE TABLE IF NOT EXISTS profile_bookmarks(
+        chat_id BIGINT, user_id BIGINT, title TEXT, url TEXT,
+        PRIMARY KEY(chat_id,user_id,title))""",
 ]
 
 
@@ -33,6 +50,18 @@ class DB:
         self.connect()
         for statement in SCHEMA:
             self.run(statement)
+        # Миграция существующих баз без потери данных.
+        for column, definition in (("first_seen", "BIGINT DEFAULT 0"),
+                                   ("last_active", "BIGINT DEFAULT 0"),
+                                   ("description", "TEXT DEFAULT ''")):
+            try:
+                self.run(f"ALTER TABLE users ADD COLUMN {column} {definition}")
+            except Exception as exc:
+                if "already exists" not in str(exc).lower() and "duplicate column" not in str(exc).lower():
+                    raise
+        # Для старых записей точную дату первого появления восстановить нельзя;
+        # фиксируем дату установки обновления, чтобы поле не оставалось пустым.
+        self.run("UPDATE users SET first_seen=? WHERE first_seen=0", (int(time.time()),))
 
     def connect(self):
         if self.url:

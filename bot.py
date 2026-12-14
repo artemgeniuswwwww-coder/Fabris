@@ -4,6 +4,7 @@ import os
 import re
 import threading
 import time
+from datetime import datetime, timezone
 from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -22,7 +23,7 @@ HELP = """<b>Команды</b> (можно с / или . или без)
 <b>Ранги</b>: ранг @ник 2, ранги, доступ, доступ мут 2
 <b>Триггеры</b>: +триггер мут 30м слово, -триггер слово, триггеры
 <b>Настройки</b>: +приветствие Привет, {name}! · +правила текст · правила · антиспам вкл/выкл · антиссылки вкл/выкл · +заметка имя текст · заметка имя
-<b>Статистика</b>: профиль, топ, топреп, топмонет, + или -реп
+<b>Статистика</b>: профиль / кто я, +описание текст, топ, топреп, топмонет, + или -реп
 <b>Браки</b>: брак, да, нет, развод, браки
 <b>РП</b>: рп (список), +рп слово эмодзи действие, -рп слово
 <b>Монеты</b>: бонус, ферма, рыбалка, баланс, передать 50
@@ -32,7 +33,7 @@ HELP = """<b>Команды</b> (можно с / или . или без)
 
 # команды, после которых может идти текст; остальные срабатывают только
 # отдельным сообщением, чтобы обычные фразы («да ладно») не вызывали бота
-TAKES_ARGS = {"мут", "mute", "+приветствие", "+правила", "антиспам", "антиссылки", "+заметка",
+TAKES_ARGS = {"мут", "mute", "+приветствие", "+правила", "антиспам", "антиссылки", "+заметка", "+описание",
               "заметка", "передать", "казино", "дуэль", "кнб", "число", "шар", "кто", "шанс",
               "выбери", "рандом", "+триггер", "-триггер", "+рп", "-рп", "ранг", "повысить",
               "доступ", "ставка", "кости", "блэкджек", "21", "ответ", "буква", "код",
@@ -46,7 +47,34 @@ def help_(ctx):
     ctx.say(HELP)
 
 
-def parse(msg, username):
+LATIN = {"а":"a", "б":"b", "в":"v", "г":"g", "д":"d", "е":"e", "ё":"yo",
+         "ж":"zh", "з":"z", "и":"i", "й":"y", "к":"k", "л":"l", "м":"m",
+         "н":"n", "о":"o", "п":"p", "р":"r", "с":"s", "т":"t", "у":"u",
+         "ф":"f", "х":"kh", "ц":"ts", "ч":"ch", "ш":"sh", "щ":"shch",
+         "ъ":"", "ы":"y", "ь":"", "э":"e", "ю":"yu", "я":"ya"}
+
+
+def slash_name(name):
+    value = "".join(LATIN.get(ch, ch) for ch in name.lower().replace("ё", "е"))
+    value = re.sub(r"[^a-z0-9_]+", "_", value).strip("_")
+    return value[:32] if value and value[0].isalpha() else "cmd_" + value[:27]
+
+
+def register_slash_commands(tg):
+    commands, aliases = [], {}
+    for key, func in COMMANDS.items():
+        if key != func.key:
+            continue
+        alias = slash_name(key)
+        if not alias or alias in aliases:
+            continue
+        aliases[alias] = key
+        commands.append({"command": alias, "description": ("Команда: " + key)[:256]})
+    tg.call("setMyCommands", commands=commands[:100])
+    return aliases
+
+
+def parse(msg, username, aliases=None):
     text = msg.get("text", "").strip()
     prefixed = text.startswith(("/", "."))
     body = text.lstrip("/.").strip()
@@ -61,6 +89,7 @@ def parse(msg, username):
     if mention and mention.lower() != username.lower():
         return None
     head = head.lower().replace("ё", "е")
+    head = (aliases or {}).get(head, head)
     if head not in COMMANDS:
         return None
     if args and not prefixed and head not in TAKES_ARGS:
@@ -70,8 +99,8 @@ def parse(msg, username):
     return head, args
 
 
-def find_command(ctx, username):
-    parsed = parse(ctx.msg, username)
+def find_command(ctx, username, aliases=None):
+    parsed = parse(ctx.msg, username, aliases)
     if parsed:
         ctx.cmd, ctx.args = parsed
         return COMMANDS[ctx.cmd]
@@ -129,7 +158,13 @@ def guard(ctx, text, edited=False):
     return False
 
 
-def handle(tg, db, update, username):
+def handle(tg, db, update, username, aliases=None):
+    if "callback_query" in update:
+        try:
+            social.profile_callback(tg, db, update["callback_query"])
+        except TelegramError as e:
+            logging.warning("profile callback: %s", e)
+        return
     edited = "edited_message" in update
     msg = update.get("edited_message" if edited else "message")
     if not msg or "from" not in msg:
@@ -156,10 +191,14 @@ def handle(tg, db, update, username):
         ctx.ensure(ctx.target)  # запоминаем ник для команд через @
     ctx.ensure(ctx.user)
     ctx.add("msgs", 1)
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    db.run("INSERT INTO activity_daily(chat_id,user_id,day,messages) VALUES(?,?,?,1) "
+           "ON CONFLICT(chat_id,user_id,day) DO UPDATE SET messages=messages+1",
+           (ctx.chat, ctx.uid, day))
     try:
         if guard(ctx, text):
             return
-        func = find_command(ctx, username)
+        func = find_command(ctx, username, aliases)
         if not func:
             return
         need = ctx.required(func)
@@ -195,11 +234,13 @@ def main():
     tg = Telegram(os.environ["BOT_TOKEN"])
     db = DB()
     username = tg.call("getMe")["username"]
+    aliases = register_slash_commands(tg)
     logging.info("Запущен @%s", username)
     offset = 0
     while True:
         try:
-            updates = tg.call("getUpdates", offset=offset, timeout=50, allowed_updates=["message", "edited_message"])
+            updates = tg.call("getUpdates", offset=offset, timeout=50,
+                               allowed_updates=["message", "edited_message", "callback_query"])
         except TelegramError as e:
             logging.warning("getUpdates: %s", e)
             time.sleep(5)
@@ -207,7 +248,7 @@ def main():
         for update in updates:
             offset = update["update_id"] + 1
             try:
-                handle(tg, db, update, username)
+                handle(tg, db, update, username, aliases)
             except Exception:
                 logging.exception("Ошибка в обновлении %s", update["update_id"])
 
