@@ -1,4 +1,5 @@
 """Минимальный клиент Telegram Bot API."""
+import json
 import time
 
 import requests
@@ -28,3 +29,14 @@ class Telegram:
                 break
             time.sleep(wait)
         raise TelegramError(data.get("description", "неизвестная ошибка"))
+
+    def photo(self, chat_id, png, caption, keyboard, **extra):
+        data = {"chat_id": chat_id, "caption": caption, "parse_mode": "HTML",
+                "reply_markup": json.dumps(keyboard), **extra}
+        try:
+            result = self.session.post(self.base + "sendPhoto", data=data,
+                                       files={"photo": ("chart.png", png)}, timeout=70).json()
+        except (requests.RequestException, ValueError) as e:
+            raise TelegramError(str(e).replace(self.token, "***")) from None
+        if not result.get("ok"):
+            raise TelegramError(result.get("description", "неизвестная ошибка"))

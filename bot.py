@@ -4,12 +4,12 @@ import os
 import re
 import threading
 import time
-from datetime import datetime, timezone
 from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import games  # noqa: F401  (регистрирует команды)
 import moderation
+import card
 import ranks  # noqa: F401
 import social
 import triggers
@@ -19,25 +19,27 @@ from tg import Telegram, TelegramError
 
 HELP = """<b>Команды</b> (можно с / или . или без)
 
-<b>Модерация</b> (ответом или с @ником): мут 10м, размут, бан, разбан, кик, варн, снятьварн; ответом: удалить, закреп
-<b>Ранги</b>: ранг @ник 2, ранги, доступ, доступ мут 2
+<b>Модерация</b> (ответом или с @ником): Мут 10м, размут, бан, разбан, кик, варн, снятьварн; ответом: Удалить, закреп
+<b>Ранги</b>: Ранг @ник 2, ранги, доступ, доступ мут 2
 <b>Триггеры</b>: +триггер мут 30м слово, -триггер слово, триггеры
-<b>Настройки</b>: +приветствие Привет, {name}! · +правила текст · правила · антиспам вкл/выкл · антиссылки вкл/выкл · +заметка имя текст · заметка имя
-<b>Статистика</b>: профиль / кто я, +описание текст, топ, топреп, топмонет, + или -реп
-<b>Браки</b>: брак, да, нет, развод, браки
-<b>РП</b>: рп (список), +рп слово эмодзи действие, -рп слово
-<b>Монеты</b>: бонус, ферма, рыбалка, баланс, передать 50
-<b>На ставку</b>: казино 20, кости 20, блэкджек 20, ставка 20 красное, дуэль 20
-<b>Игры</b>: рулетка, викторина, анаграмма, пример, виселица, быки, угадайка, кнб камень, кубик, дартс, баскет, футбол, боулинг, слоты, монетка
-<b>Разное</b>: шар, кто, шанс, выбери А или Б, рандом 1 10, анекдот"""
+<b>Настройки</b>: +Приветствие Привет, {name}! · +правила текст · правила · антиспам вкл/выкл · антиссылки вкл/выкл · +заметка имя текст · заметка имя
+<b>Статистика</b>: Кто я, топ, топреп, топмонет, + или -реп
+<b>Браки</b>: Брак, да, нет, развод, браки
+<b>РП</b>: РП (список), +рп слово эмодзи действие, -рп слово
+<b>Монеты</b>: Бонус, ферма, рыбалка, баланс, передать 50
+<b>На ставку</b>: Казино 20, кости 20, блэкджек 20, ставка 20 красное, дуэль 20
+<b>Игры</b>: Рулетка, викторина, анаграмма, пример, виселица, быки, угадайка, кнб камень, кубик, дартс, баскет, футбол, боулинг, слоты, монетка
+<b>Профиль</b>: +описание текст, +награда @ник текст, +кружок название, кружки, +закладка название, закладки
+<b>Разное</b>: Шар, кто, шанс, выбери А или Б, рандом 1 10, анекдот"""
 
 # команды, после которых может идти текст; остальные срабатывают только
 # отдельным сообщением, чтобы обычные фразы («да ладно») не вызывали бота
-TAKES_ARGS = {"мут", "mute", "+приветствие", "+правила", "антиспам", "антиссылки", "+заметка", "+описание",
+TAKES_ARGS = {"мут", "mute", "+приветствие", "+правила", "антиспам", "антиссылки", "+заметка",
               "заметка", "передать", "казино", "дуэль", "кнб", "число", "шар", "кто", "шанс",
               "выбери", "рандом", "+триггер", "-триггер", "+рп", "-рп", "ранг", "повысить",
               "доступ", "ставка", "кости", "блэкджек", "21", "ответ", "буква", "код",
-              "мут", "mute"} | set(social.RP)
+              "мут", "mute",
+              "+описание", "+награда", "+кружок", "-кружок", "+закладка", "-закладка"} | set(social.RP)
 
 flood = defaultdict(lambda: deque(maxlen=7))
 
@@ -47,34 +49,7 @@ def help_(ctx):
     ctx.say(HELP)
 
 
-LATIN = {"а":"a", "б":"b", "в":"v", "г":"g", "д":"d", "е":"e", "ё":"yo",
-         "ж":"zh", "з":"z", "и":"i", "й":"y", "к":"k", "л":"l", "м":"m",
-         "н":"n", "о":"o", "п":"p", "р":"r", "с":"s", "т":"t", "у":"u",
-         "ф":"f", "х":"kh", "ц":"ts", "ч":"ch", "ш":"sh", "щ":"shch",
-         "ъ":"", "ы":"y", "ь":"", "э":"e", "ю":"yu", "я":"ya"}
-
-
-def slash_name(name):
-    value = "".join(LATIN.get(ch, ch) for ch in name.lower().replace("ё", "е"))
-    value = re.sub(r"[^a-z0-9_]+", "_", value).strip("_")
-    return value[:32] if value and value[0].isalpha() else "cmd_" + value[:27]
-
-
-def register_slash_commands(tg):
-    commands, aliases = [], {}
-    for key, func in COMMANDS.items():
-        if key != func.key:
-            continue
-        alias = slash_name(key)
-        if not alias or alias in aliases:
-            continue
-        aliases[alias] = key
-        commands.append({"command": alias, "description": ("Команда: " + key)[:256]})
-    tg.call("setMyCommands", commands=commands[:100])
-    return aliases
-
-
-def parse(msg, username, aliases=None):
+def parse(msg, username):
     text = msg.get("text", "").strip()
     prefixed = text.startswith(("/", "."))
     body = text.lstrip("/.").strip()
@@ -89,7 +64,6 @@ def parse(msg, username, aliases=None):
     if mention and mention.lower() != username.lower():
         return None
     head = head.lower().replace("ё", "е")
-    head = (aliases or {}).get(head, head)
     if head not in COMMANDS:
         return None
     if args and not prefixed and head not in TAKES_ARGS:
@@ -99,8 +73,8 @@ def parse(msg, username, aliases=None):
     return head, args
 
 
-def find_command(ctx, username, aliases=None):
-    parsed = parse(ctx.msg, username, aliases)
+def find_command(ctx, username):
+    parsed = parse(ctx.msg, username)
     if parsed:
         ctx.cmd, ctx.args = parsed
         return COMMANDS[ctx.cmd]
@@ -158,13 +132,34 @@ def guard(ctx, text, edited=False):
     return False
 
 
-def handle(tg, db, update, username, aliases=None):
+MENU = [("help", "Все команды"), ("profile", "Кто я"), ("top", "Самые активные"),
+        ("rules", "Правила чата"), ("bonus", "Ежедневный бонус"), ("balance", "Мои монеты"),
+        ("roulette", "Русская рулетка"), ("marriages", "Браки чата"), ("ranks", "Ранги")]
+
+
+def handle_button(tg, db, query):
+    message = query.get("message")
+    kind, _, uid = query.get("data", "").partition(":")
+    if not message or kind not in ("about", "awards", "clubs", "marks") or not uid.isdigit():
+        return tg.call("answerCallbackQuery", callback_query_id=query["id"])
+    ctx = Ctx(tg, db, {**message, "from": query["from"], "reply_to_message": None})
+    if kind == "marks" and int(uid) != ctx.uid:
+        return tg.call("answerCallbackQuery", callback_query_id=query["id"],
+                       text="Чужие закладки закрыты.", show_alert=True)
+    tg.call("answerCallbackQuery", callback_query_id=query["id"])
+    now = time.time()
+    key = (ctx.chat, kind, uid)
+    if now - clicked.get(key, 0) > 10:  # чтобы кнопкой не флудили
+        clicked[key] = now
+        ctx.say(card.section(ctx, kind, int(uid)))
+
+
+clicked = {}
+
+
+def handle(tg, db, update, username):
     if "callback_query" in update:
-        try:
-            social.profile_callback(tg, db, update["callback_query"])
-        except TelegramError as e:
-            logging.warning("profile callback: %s", e)
-        return
+        return handle_button(tg, db, update["callback_query"])
     edited = "edited_message" in update
     msg = update.get("edited_message" if edited else "message")
     if not msg or "from" not in msg:
@@ -191,14 +186,11 @@ def handle(tg, db, update, username, aliases=None):
         ctx.ensure(ctx.target)  # запоминаем ник для команд через @
     ctx.ensure(ctx.user)
     ctx.add("msgs", 1)
-    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    db.run("INSERT INTO activity_daily(chat_id,user_id,day,messages) VALUES(?,?,?,1) "
-           "ON CONFLICT(chat_id,user_id,day) DO UPDATE SET messages=messages+1",
-           (ctx.chat, ctx.uid, day))
+    card.track(ctx)
     try:
         if guard(ctx, text):
             return
-        func = find_command(ctx, username, aliases)
+        func = find_command(ctx, username)
         if not func:
             return
         need = ctx.required(func)
@@ -234,13 +226,17 @@ def main():
     tg = Telegram(os.environ["BOT_TOKEN"])
     db = DB()
     username = tg.call("getMe")["username"]
-    aliases = register_slash_commands(tg)
+    try:
+        commands = [{"command": c, "description": d} for c, d in MENU]
+        tg.call("setMyCommands", commands=commands)
+        tg.call("setMyCommands", commands=commands, scope={"type": "all_group_chats"})
+    except TelegramError as e:
+        logging.warning("setMyCommands: %s", e)
     logging.info("Запущен @%s", username)
     offset = 0
     while True:
         try:
-            updates = tg.call("getUpdates", offset=offset, timeout=50,
-                               allowed_updates=["message", "edited_message", "callback_query"])
+            updates = tg.call("getUpdates", offset=offset, timeout=50, allowed_updates=["message", "edited_message", "callback_query"])
         except TelegramError as e:
             logging.warning("getUpdates: %s", e)
             time.sleep(5)
@@ -248,7 +244,7 @@ def main():
         for update in updates:
             offset = update["update_id"] + 1
             try:
-                handle(tg, db, update, username, aliases)
+                handle(tg, db, update, username)
             except Exception:
                 logging.exception("Ошибка в обновлении %s", update["update_id"])
 

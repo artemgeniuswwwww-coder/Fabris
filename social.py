@@ -1,8 +1,8 @@
 import html
 import time
-from datetime import datetime, timezone
 
-from core import COMMANDS, RANKS, command, link
+import card
+from core import COMMANDS, command, link
 
 # слово: (эмодзи, что сделал)
 RP = {"обнять": ("🤗", "обнимает"), "поцеловать": ("😘", "целует"), "погладить": ("🫳", "гладит"),
@@ -59,85 +59,6 @@ def del_rp(ctx):
     ctx.say("Удалил.")
 
 
-def profile_keyboard(uid):
-    return {"inline_keyboard": [
-        [{"text": "🗓 Описание", "callback_data": f"profile:desc:{uid}"},
-         {"text": "🏆 Награды", "callback_data": f"profile:awards:{uid}"}],
-        [{"text": "👥 Кружки", "callback_data": f"profile:circles:{uid}"},
-         {"text": "🗂 Закладки", "callback_data": f"profile:bookmarks:{uid}"}],
-        [{"text": "⬅️ Профиль", "callback_data": f"profile:main:{uid}"}],
-    ]}
-
-
-def profile_view(ctx, uid, tab="main"):
-    row = ctx.db.one("SELECT name,msgs,rep,coins,warns,first_seen,last_active,description FROM users "
-                     "WHERE chat_id=? AND user_id=?", (ctx.chat, uid))
-    if not row:
-        return "Профиль пока пуст. Пользователь должен написать в чат."
-    name, msgs, rep, coins, warns, first_seen, last_active, description = row
-    rank = RANKS[ctx.rank(uid)]
-    now = int(time.time())
-    first = datetime.fromtimestamp(first_seen or now, timezone.utc).strftime("%d.%m.%Y")
-    ago = max(0, now - (last_active or now))
-    last = f"{ago // 86400} дн." if ago >= 86400 else f"{ago // 3600} ч" if ago >= 3600 else f"{ago // 60} мин." if ago >= 60 else "только что"
-    if tab == "desc":
-        return f"👤 {link(uid, name)}\n📝 Описание\n{html.escape(description or 'Описание пока не добавлено.')}\n\nПервое появление: {first}\nПоследний актив: {last}"
-    if tab == "awards":
-        rows = ctx.db.run("SELECT title FROM profile_awards WHERE chat_id=? AND user_id=? ORDER BY created_at", (ctx.chat, uid))
-        return "🏆 Награды\n" + ("\n".join("• " + html.escape(r[0]) for r in rows) if rows else "Наград пока нет.")
-    if tab == "circles":
-        rows = ctx.db.run("SELECT title FROM profile_circles WHERE chat_id=? AND user_id=? ORDER BY title", (ctx.chat, uid))
-        return "👥 Кружки\n" + ("\n".join("• " + html.escape(r[0]) for r in rows) if rows else "Пользователь пока не состоит в кружках.")
-    if tab == "bookmarks":
-        rows = ctx.db.run("SELECT title,url FROM profile_bookmarks WHERE chat_id=? AND user_id=? ORDER BY title", (ctx.chat, uid))
-        return "🗂 Закладки\n" + ("\n".join(f"• <a href=\"{html.escape(url, quote=True)}\">{html.escape(title)}</a>" for title, url in rows) if rows else "Закладок пока нет.")
-    activity = ctx.db.run("SELECT day,messages FROM activity_daily WHERE chat_id=? AND user_id=? "
-                          "ORDER BY day DESC LIMIT 7", (ctx.chat, uid))
-    activity_text = " | ".join(str(r[1]) for r in reversed(activity)) or "0"
-    return (f"👤 {link(uid, name)}\n💚 Состоит в чате\n\n⭐ Ранг: {html.escape(rank.title())}\n"
-            f"Сообщений: {msgs}\nРепутация: ✨ {rep}\nМонеты: {coins}\nПредупреждения: {warns}/3\n"
-            f"Первое появление: {first}\nПоследний актив: {last}\nАктив (последние дни): {activity_text}")
-
-
-@command("профиль", "кто я", "profile", target=True)
-def profile(ctx):
-    user = ctx.target or ctx.user
-    ctx.ensure(user)
-    uid = user["id"]
-    ctx.say(profile_view(ctx, uid), reply_markup=profile_keyboard(uid))
-
-
-def profile_callback(tg, db, callback):
-    data = callback.get("data", "").split(":")
-    if len(data) != 3 or data[0] != "profile" or data[1] not in {"main", "desc", "awards", "circles", "bookmarks"}:
-        return False
-    try:
-        uid = int(data[2])
-    except ValueError:
-        return False
-    msg = callback.get("message") or {}
-    if msg.get("chat", {}).get("type") not in ("group", "supergroup"):
-        return False
-    ctx = Ctx(tg, db, {"chat": msg["chat"], "from": callback.get("from", {}), "message_id": msg.get("message_id")})
-    ctx.chat = msg["chat"]["id"]
-    tg.call("answerCallbackQuery", callback_query_id=callback["id"])
-    tg.call("editMessageText", chat_id=ctx.chat, message_id=msg["message_id"],
-            text=profile_view(ctx, uid, data[1]), parse_mode="HTML",
-            reply_markup=profile_keyboard(uid), link_preview_options={"is_disabled": True})
-    return True
-
-
-@command("+описание")
-def set_profile_description(ctx):
-    description = ctx.args.strip()[:500]
-    if not description:
-        return ctx.say("Формат: +описание текст. Чтобы очистить, напиши +описание -")
-    if description == "-":
-        description = ""
-    ctx.db.run("UPDATE users SET description=? WHERE chat_id=? AND user_id=?", (description, ctx.chat, ctx.uid))
-    ctx.say("Описание профиля обновлено.")
-
-
 def top(ctx, field, title):
     rows = ctx.db.run(f"SELECT user_id,name,{field} FROM users WHERE chat_id=? "
                       f"ORDER BY {field} DESC LIMIT 10", (ctx.chat,))
@@ -170,6 +91,8 @@ def reputation(ctx):
         return ctx.say("Репутацию можно менять раз в минуту.")
     delta = -1 if ctx.cmd == "-реп" else 1
     ctx.add("rep", delta, ctx.target["id"])
+    if delta > 0:
+        card.plus(ctx, ctx.target["id"])
     ctx.say(f"{'👍' if delta > 0 else '👎'} Репутация {ctx.name_of(ctx.target['id'])}: "
             f"{ctx.get('rep', ctx.target['id'])}")
 
@@ -217,7 +140,7 @@ def divorce(ctx):
     ctx.say(f"📄 {ctx.me} теперь свободен(а).")
 
 
-@command("браки")
+@command("браки", "marriages")
 def marriages(ctx):
     rows = ctx.db.run("SELECT a,b,since FROM marriages WHERE chat_id=? ORDER BY since LIMIT 20", (ctx.chat,))
     lines = [f"{ctx.name_of(a)} + {ctx.name_of(b)}: {int((time.time() - s) // 86400)} дн."

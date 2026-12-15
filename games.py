@@ -21,7 +21,7 @@ def bet_of(ctx, text):
     ctx.say(f"Укажи ставку от 1 до {ctx.get('coins')}.")
 
 
-@command("бонус")
+@command("бонус", "bonus")
 def bonus(ctx):
     left = ctx.cooldown("last_bonus", 86400)
     if left:
@@ -40,7 +40,7 @@ def farm(ctx):
     ctx.say(f"🌾 Урожай: +{gain}. Баланс: {ctx.get('coins')}")
 
 
-@command("баланс")
+@command("баланс", "balance")
 def balance(ctx):
     ctx.say(f"💰 {ctx.me}: {ctx.get('coins')}")
 
@@ -179,16 +179,16 @@ def joke(ctx):
     ctx.say(random.choice(JOKES))
 
 
-@command("рулетка", "русская рулетка")
+drums = {}  # сколько нажатий осталось до выстрела
+
+
+@command("рулетка", "русская рулетка", "roulette")
 def roulette(ctx):
-    row = ctx.db.one("SELECT shots FROM roulette_state WHERE chat_id=? AND user_id=?", (ctx.chat, ctx.uid))
-    shots = row[0] if row else 0
-    # Первый выстрел всегда холостой; далее шанс выстрела 1 к 6.
-    fired = shots > 0 and random.randrange(6) == 0
-    ctx.db.run("INSERT INTO roulette_state(chat_id,user_id,shots) VALUES(?,?,1) "
-               "ON CONFLICT(chat_id,user_id) DO UPDATE SET shots=shots+1", (ctx.chat, ctx.uid))
-    if not fired:
-        return ctx.say(f"🔫 {ctx.me}: Щёлк… повезло!")
+    key = (ctx.chat, ctx.uid)
+    left = drums.get(key) or random.randint(2, 6)
+    drums[key] = left - 1
+    if left > 1:
+        return ctx.say(f"🔫 {ctx.me}: Щёлк… Повезло!")
     if ctx.member(ctx.uid)["status"] in ("creator", "administrator"):
         return ctx.say(f"💥 {ctx.me}: Выстрел! Но админа мут не берёт.")
     moderation.restrict(ctx, ctx.uid, 60)
@@ -238,12 +238,12 @@ def card():
 def blackjack(ctx):
     key = (ctx.chat, ctx.uid)
     if key in hands:
-        return ctx.say("Игра уже идёт: «еще» или «хватит».")
+        return ctx.say("Игра уже идёт: «Еще» или «Хватит».")
     bet = bet_of(ctx, ctx.args)
     if bet:
         ctx.add("coins", -bet)
         hands[key] = (bet, [card(), card()])
-        ctx.say(f"🃏 {ctx.me}: {score(hands[key][1])}. «еще» или «хватит»?")
+        ctx.say(f"🃏 {ctx.me}: {score(hands[key][1])}. «Еще» или «Хватит»?")
 
 
 @command("еще")
@@ -256,7 +256,7 @@ def hit(ctx):
     if score(cards) > 21:
         del hands[key]
         return ctx.say(f"🃏 {score(cards)}, перебор. Ставка проиграна.")
-    ctx.say(f"🃏 {score(cards)}. «еще» или «хватит»?")
+    ctx.say(f"🃏 {score(cards)}. «Еще» или «Хватит»?")
 
 
 @command("хватит")

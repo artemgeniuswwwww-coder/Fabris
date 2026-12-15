@@ -17,7 +17,7 @@ def set_rank(ctx):
     ctx.say(f"🎖 {link(uid, ctx.target.get('first_name'))}: ранг «{RANKS[level]}».")
 
 
-@command("ранги", "модеры")
+@command("ранги", "модеры", "ranks")
 def list_ranks(ctx):
     rows = ctx.db.run("SELECT user_id,level FROM ranks WHERE chat_id=? AND level>0 ORDER BY level DESC", (ctx.chat,))
     lines = [f"{ctx.name_of(u)}: {RANKS[lv]}" for u, lv in rows]
